@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+github.md
+firebase.md
+
+# Editor & OS
+.DS_Store
+.vscode/
+.idea/
+*.local
+*.log
