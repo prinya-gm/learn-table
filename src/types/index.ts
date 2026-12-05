@@ -143,6 +143,15 @@ export interface ConstraintViolation {
   message: string;
 }
 
+export interface HardConstraintResult {
+  constraintId: string;
+  constraintName: string;
+  priority: number;
+  satisfied: boolean;
+  detail: string;
+  violations: string[];
+}
+
 export interface SoftConstraintResult {
   constraintId: string;
   constraintName: string;
@@ -158,6 +167,7 @@ export interface ScheduleReport {
   durationMs: number;
   totalBlocks: number;
   placedBlocks: number;
+  hardResults: HardConstraintResult[];
   hardViolations: ConstraintViolation[];
   softResults: SoftConstraintResult[];
   softScorePercent: number;

@@ -100,7 +100,13 @@ describe('Auto-Scheduler Engine', () => {
 
     // Hard Constraint violation triggered because Mr. Parinya has > 6 periods assigned
     expect(result.report.hardViolations.some((v) => v.constraintId === 'hc_teacher_max_load')).toBe(true);
+    // Every active Hard Constraint is audited item-by-item in hardResults
+    const activeHardCount = tightConstraints.filter((c) => c.category === 'hard' && c.isActive).length;
+    expect(result.report.hardResults).toHaveLength(activeHardCount);
+    expect(result.report.hardResults.find((h) => h.constraintId === 'hc_teacher_max_load')?.satisfied).toBe(false);
     // Soft Constraint results include teacher_min_load and subject_split_policy
+    const activeSoftCount = tightConstraints.filter((c) => c.category === 'soft' && c.isActive).length;
+    expect(result.report.softResults).toHaveLength(activeSoftCount);
     expect(result.report.softResults.some((s) => s.constraintId === 'sc_teacher_min_load')).toBe(true);
     expect(result.report.softResults.some((s) => s.constraintId === 'sc_split_policy_multi')).toBe(true);
   });

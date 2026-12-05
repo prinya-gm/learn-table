@@ -1,6 +1,7 @@
 import type {
   ConstraintRule,
   ConstraintViolation,
+  HardConstraintResult,
   Room,
   ScheduleReport,
   ScheduleSlot,
@@ -705,6 +706,181 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
     });
   }
 
+  // 8. Evaluate max_consecutive_periods Soft Constraints
+  for (const mRule of maxConsecRules) {
+    const maxConsec = Number(mRule.params?.maxConsecutive ?? 4);
+    const targetTeachers = mRule.params?.teacherId
+      ? teachers.filter((t) => t.id === mRule.params.teacherId)
+      : teachers;
+    const exceeded: string[] = [];
+
+    for (const t of targetTeachers) {
+      let maxSeen = 0;
+      for (const day of allowedDays) {
+        let streak = 0;
+        for (let p = 1; p <= periodsPerDay; p++) {
+          const busy = placedSlots.some(
+            (s) => s.type === 'class' && s.teacherId === t.id && s.day === day && s.period === p
+          );
+          if (busy) {
+            streak++;
+            if (streak > maxSeen) maxSeen = streak;
+          } else {
+            streak = 0;
+          }
+        }
+      }
+      if (maxSeen > maxConsec) {
+        exceeded.push(`${t.fullName} (${maxSeen} คาบติดกัน)`);
+      }
+    }
+
+    softResults.push({
+      constraintId: mRule.id,
+      constraintName: mRule.name,
+      priority: mRule.priority,
+      weight: mRule.weight,
+      satisfied: exceeded.length === 0,
+      detail:
+        exceeded.length === 0
+          ? `ไม่มีครูสอนติดกันเกิน ${maxConsec} คาบ/วัน`
+          : `มีครูสอนติดกันเกินเกณฑ์: ${exceeded.join(', ')}`,
+    });
+  }
+
+  // 9. Audit EVERY active Hard Constraint (in priority order) -> hardResults
+  const hardResults: HardConstraintResult[] = activeHard.map((rule) => {
+    const matchingViolations = hardViolations
+      .filter((v) => v.constraintId === rule.id)
+      .map((v) => v.message);
+
+    if (rule.ruleType === 'no_conflict') {
+      return {
+        constraintId: rule.id,
+        constraintName: rule.name,
+        priority: rule.priority,
+        satisfied: matchingViolations.length === 0,
+        detail:
+          matchingViolations.length === 0
+            ? 'ไม่มีการชนกันของครู กลุ่มเรียน และห้องเรียน และลงครบทุกบล็อกวิชา'
+            : `พบข้อขัดแย้ง ${matchingViolations.length} รายการ`,
+        violations: matchingViolations,
+      };
+    }
+
+    if (rule.ruleType === 'teaching_schedule') {
+      const outOfBounds = placedSlots.filter(
+        (s) =>
+          !allowedDays.includes(s.day) || s.period < 1 || s.period > periodsPerDay
+      );
+      const vList = [
+        ...matchingViolations,
+        ...outOfBounds.map(
+          (s) => `วิชา ${s.subjectCode} อยู่นอกวัน/คาบที่กำหนด (${getDayName(s.day)} คาบ ${s.period})`
+        ),
+      ];
+      return {
+        constraintId: rule.id,
+        constraintName: rule.name,
+        priority: rule.priority,
+        satisfied: vList.length === 0,
+        detail:
+          vList.length === 0
+            ? `ทุกคาบอยู่ในกรอบวันสอนและคาบ 1–${periodsPerDay}`
+            : `พบคาบนอกกรอบเวลา ${vList.length} รายการ`,
+        violations: vList,
+      };
+    }
+
+    if (rule.ruleType === 'reserved_slot') {
+      const rDay = Number(rule.params?.day ?? 3);
+      const rPeriods: number[] = rule.params?.periods ?? [8, 9];
+      const overlaps = placedSlots.filter(
+        (s) => s.type === 'class' && s.day === rDay && rPeriods.includes(s.period)
+      );
+      const vList = [
+        ...matchingViolations,
+        ...overlaps.map(
+          (s) => `วิชา ${s.subjectCode} ทับคาบสงวน ${getDayName(rDay)} คาบ ${s.period}`
+        ),
+      ];
+      return {
+        constraintId: rule.id,
+        constraintName: rule.name,
+        priority: rule.priority,
+        satisfied: vList.length === 0,
+        detail:
+          vList.length === 0
+            ? `สงวน ${getDayName(rDay)} คาบ ${rPeriods.join(', ')} ได้ครบ ไม่มีวิชาเรียนทับ`
+            : `พบวิชาลงทับคาบสงวน ${vList.length} รายการ`,
+        violations: vList,
+      };
+    }
+
+    if (rule.ruleType === 'lunch_break') {
+      const allowedP: number[] = rule.params?.allowedPeriods ?? [4, 5];
+      const minFree = Number(rule.params?.minFreeCount ?? 1);
+      const vList = [...matchingViolations];
+      for (const g of studentGroups) {
+        for (const day of allowedDays) {
+          const freeCount = allowedP.filter(
+            (lp) =>
+              !placedSlots.some(
+                (s) => s.day === day && s.period === lp && s.groupIds.includes(g.id)
+              )
+          ).length;
+          if (freeCount < minFree) {
+            vList.push(
+              `กลุ่ม ${g.shortName} ไม่มีคาบพักใน ${getDayName(day)} (คาบ ${allowedP.join(' หรือ ')})`
+            );
+          }
+        }
+      }
+      return {
+        constraintId: rule.id,
+        constraintName: rule.name,
+        priority: rule.priority,
+        satisfied: vList.length === 0,
+        detail:
+          vList.length === 0
+            ? `ผู้เรียนทุกกลุ่มได้พักกลางวัน (คาบ ${allowedP.join(' หรือ ')}) ครบทุกวัน`
+            : `พบกลุ่มเรียนไม่มีคาบพัก ${vList.length} รายการ`,
+        violations: vList,
+      };
+    }
+
+    if (rule.ruleType === 'teacher_max_load') {
+      const maxLimit = Number(rule.params?.maxPeriods ?? 50);
+      const vList = [...matchingViolations];
+      for (const t of teachers) {
+        const load = getTeacherCurrentLoad(t.id);
+        if (load > maxLimit) {
+          vList.push(`${t.fullName} สอน ${load} คาบ/สัปดาห์ (เกิน ${maxLimit} คาบ)`);
+        }
+      }
+      return {
+        constraintId: rule.id,
+        constraintName: rule.name,
+        priority: rule.priority,
+        satisfied: vList.length === 0,
+        detail:
+          vList.length === 0
+            ? `ครูทุกคนมีคาบสอนไม่เกิน ${maxLimit} คาบ/สัปดาห์`
+            : `พบการละเมิดเพดานสูงสุด ${vList.length} รายการ`,
+        violations: vList,
+      };
+    }
+
+    return {
+      constraintId: rule.id,
+      constraintName: rule.name,
+      priority: rule.priority,
+      satisfied: matchingViolations.length === 0,
+      detail: matchingViolations.length === 0 ? 'ผ่านเงื่อนไขหลัก' : `ละเมิด ${matchingViolations.length} รายการ`,
+      violations: matchingViolations,
+    };
+  });
+
   // Compute Soft Constraint score percentage
   softResults.sort((a, b) => a.priority - b.priority);
   const totalWeight = softResults.reduce((acc, r) => acc + (r.weight || 1), 0);
@@ -719,11 +895,12 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
   return {
     slots: placedSlots,
     report: {
-      success: hardViolations.length === 0,
+      success: hardResults.every((r) => r.satisfied) && hardViolations.length === 0,
       generatedAt: new Date().toISOString(),
       durationMs,
       totalBlocks: blocks.length,
       placedBlocks: placedBlocksCount,
+      hardResults,
       hardViolations,
       softResults,
       softScorePercent,

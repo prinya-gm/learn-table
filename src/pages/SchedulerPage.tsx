@@ -194,73 +194,118 @@ export const SchedulerPage: React.FC = () => {
 
       {/* Report Summary */}
       {report && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+        <div className="space-y-4">
+          {/* Top Status Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-xs">
+            <div className="flex items-center gap-3">
               {report.success ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                <CheckCircle2 className="h-6 w-6 text-emerald-600" />
               ) : (
-                <AlertTriangle className="h-5 w-5 text-rose-600" />
+                <AlertTriangle className="h-6 w-6 text-rose-600" />
               )}
-              ผลการจัดตาราง (Hard Constraints)
+              <div>
+                <div className="font-semibold text-slate-900">
+                  {report.success
+                    ? 'จัดตารางสอนสำเร็จ — ผ่าน Hard Constraints ครบทุกข้อ'
+                    : `พบการละเมิด Hard Constraints (${report.hardViolations.length} รายการ)`}
+                </div>
+                <div className="text-xs text-slate-500">
+                  ลงตารางได้ {report.placedBlocks} / {report.totalBlocks} บล็อกวิชา • ใช้เวลา {report.durationMs} ms • คะแนน Soft Constraints {report.softScorePercent}%
+                </div>
+              </div>
             </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900">
-              {report.placedBlocks} / {report.totalBlocks}{' '}
-              <span className="text-sm font-normal text-slate-500">บล็อกวิชา</span>
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              ใช้เวลาประมวลผล {report.durationMs} ms • ข้อขัดแย้งหลัก {report.hardViolations.length} รายการ
-            </div>
-            {report.hardViolations.length > 0 && (
-              <ul className="mt-2 space-y-1 text-xs text-rose-600">
-                {report.hardViolations.map((v, i) => (
-                  <li key={i}>• {v.message}</li>
+          </div>
+
+          {/* Item-by-item Hard & Soft Constraints Audit */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Hard Constraints Audit */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900">
+                  ผลการตรวจสอบ Hard Constraints (รายข้อ)
+                </h2>
+                <span className="text-xs font-semibold text-slate-500">
+                  ผ่าน {(report.hardResults ?? []).filter((r) => r.satisfied).length} / {(report.hardResults ?? []).length} ข้อ
+                </span>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                {(report.hardResults ?? []).map((hr) => (
+                  <div
+                    key={hr.constraintId}
+                    className={`rounded-xl border p-3 ${
+                      hr.satisfied
+                        ? 'border-emerald-200 bg-emerald-50/50'
+                        : 'border-rose-200 bg-rose-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        #{hr.priority} {hr.constraintName}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          hr.satisfied
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {hr.satisfied ? '✓ ทำตาม' : '✕ ละเมิด'}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-slate-600">{hr.detail}</div>
+                    {hr.violations.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5 text-rose-700">
+                        {hr.violations.map((v, i) => (
+                          <li key={i}>• {v}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 ))}
-              </ul>
-            )}
-          </div>
+              </div>
+            </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="text-sm font-semibold text-slate-900">
-              ผล Soft Constraints (คะแนน {report.softScorePercent}%)
-            </div>
-            <div className="mt-2 space-y-1.5 max-h-32 overflow-y-auto text-xs">
-              {report.softResults.map((sr) => (
-                <div
-                  key={sr.constraintId}
-                  className={`flex items-start gap-1.5 ${
-                    sr.satisfied ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  <span>{sr.satisfied ? '✓' : '⚠'}</span>
-                  <div>
-                    <span className="font-semibold">#{sr.priority} {sr.constraintName}:</span>{' '}
-                    {sr.detail}
+            {/* Soft Constraints Audit */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900">
+                  ผลการตรวจสอบ Soft Constraints (รายข้อ)
+                </h2>
+                <span className="text-xs font-semibold text-indigo-700">
+                  ผ่าน {report.softResults.filter((r) => r.satisfied).length} / {report.softResults.length} ข้อ ({report.softScorePercent}%)
+                </span>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                {report.softResults.map((sr) => (
+                  <div
+                    key={sr.constraintId}
+                    className={`rounded-xl border p-3 ${
+                      sr.satisfied
+                        ? 'border-emerald-200 bg-emerald-50/50'
+                        : 'border-amber-200 bg-amber-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        #{sr.priority} {sr.constraintName}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          sr.satisfied
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {sr.satisfied ? '✓ ทำตามได้' : '⚠ ละเมิด / ผ่อนปรน'}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-slate-600">{sr.detail}</div>
                   </div>
-                </div>
-              ))}
-              {report.softResults.length === 0 && (
-                <div className="text-slate-400">ไม่มี Soft Constraints ที่เปิดใช้งาน</div>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="text-sm font-semibold text-slate-900">
-              ตรวจสอบภาระงานครู (18–50 คาบ/สัปดาห์)
-            </div>
-            <div className="mt-2 space-y-1 max-h-32 overflow-y-auto text-xs">
-              {report.teacherLoadWarnings.length === 0 ? (
-                <div className="text-emerald-700 font-medium">
-                  ✓ ครูทุกคนมีคาบสอนอยู่ในเกณฑ์
-                </div>
-              ) : (
-                report.teacherLoadWarnings.map((w, idx) => (
-                  <div key={idx} className="text-amber-700">
-                    • {w}
-                  </div>
-                ))
-              )}
+                ))}
+                {report.softResults.length === 0 && (
+                  <div className="text-slate-400">ไม่มี Soft Constraints ที่เปิดใช้งาน</div>
+                )}
+              </div>
             </div>
           </div>
         </div>
