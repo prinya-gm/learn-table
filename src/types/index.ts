@@ -76,11 +76,13 @@ export type ConstraintCategory = 'hard' | 'soft';
 export type HardRuleType =
   | 'teaching_schedule'
   | 'lunch_break'
-  | 'teacher_load_range'
+  | 'teacher_max_load'
   | 'reserved_slot'
   | 'no_conflict';
 
 export type SoftRuleType =
+  | 'teacher_min_load'
+  | 'subject_split_policy'
   | 'teacher_unavailable'
   | 'teacher_homeroom'
   | 'max_consecutive_periods';

@@ -31,21 +31,29 @@ interface ConstraintsPageProps {
 }
 
 const HARD_RULE_TYPES: { value: ConstraintRuleType; label: string }[] = [
+  { value: 'teacher_max_load', label: 'ครูสอนไม่เกินจำนวนคาบสูงสุดต่อสัปดาห์ (เช่น 50 คาบ)' },
   { value: 'reserved_slot', label: 'สงวนวัน/คาบพิเศษ (เช่น คาบกิจกรรม)' },
   { value: 'lunch_break', label: 'คาบพักกลางวันของผู้เรียน' },
-  { value: 'teacher_load_range', label: 'เกณฑ์จำนวนคาบสอนครูต่อสัปดาห์' },
   { value: 'teaching_schedule', label: 'วันและจำนวนคาบเรียนมาตรฐาน' },
   { value: 'no_conflict', label: 'ห้ามครู/กลุ่มเรียน/ห้องเรียนชนกัน' },
 ];
 
 const SOFT_RULE_TYPES: { value: ConstraintRuleType; label: string }[] = [
+  { value: 'teacher_min_load', label: 'ครูสอนขั้นต่ำต่อสัปดาห์ (เช่น 18 คาบ)' },
+  { value: 'subject_split_policy', label: 'การแบ่งคาบวิชาหลายชั่วโมง (ติดกัน / ฉีกคาบ / แยกวัน)' },
   { value: 'teacher_unavailable', label: 'วัน/คาบที่ครูไม่สะดวกสอน' },
   { value: 'teacher_homeroom', label: 'กำหนดคาบ Home Room (1 คาบ)' },
   { value: 'max_consecutive_periods', label: 'จำกัดคาบสอนต่อเนื่องสูงสุดต่อวัน' },
 ];
 
+const SPLIT_MODES = [
+  { value: 'contiguous', label: 'ต้องสอนติดกันรวดเดียว (เช่น 3, 4, 5 คาบติดกัน)' },
+  { value: 'allow_split_same_day', label: 'ฉีกคาบได้ (คั่นพักกลางวัน/แบ่งช่วงในวันเดียวได้)' },
+  { value: 'allow_split_days', label: 'สอนแยกวันได้ (เช่น 5 คาบ แบ่งเป็น 3+2 คนละวัน)' },
+] as const;
+
 export const ConstraintsPage: React.FC<ConstraintsPageProps> = ({ category }) => {
-  const { hardConstraints, softConstraints, teachers, studentGroups } = useAppData();
+  const { hardConstraints, softConstraints, teachers, studentGroups, subjects } = useAppData();
   const list = category === 'hard' ? hardConstraints : softConstraints;
 
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -71,14 +79,23 @@ export const ConstraintsPage: React.FC<ConstraintsPageProps> = ({ category }) =>
     [studentGroups]
   );
 
+  const subjectMap = useMemo(
+    () => new Map(subjects.map((s) => [s.id, s])),
+    [subjects]
+  );
+
   const defaultParamsForType = (type: ConstraintRuleType): Record<string, any> => {
     switch (type) {
       case 'teaching_schedule':
         return { days: [1, 2, 3, 4, 5], periodsPerDay: 11, startTime: '08:30', periodDurationMinutes: 60 };
       case 'lunch_break':
         return { allowedPeriods: [4, 5], minFreeCount: 1 };
-      case 'teacher_load_range':
-        return { minPeriods: 18, maxPeriods: 50, includeActivity: true, includeHomeRoom: true };
+      case 'teacher_max_load':
+        return { maxPeriods: 50, includeActivity: true, includeHomeRoom: true };
+      case 'teacher_min_load':
+        return { minPeriods: 18, includeActivity: true, includeHomeRoom: true };
+      case 'subject_split_policy':
+        return { subjectId: '', targetHours: 5, mode: 'allow_split_days', preferredPattern: '3,2' };
       case 'reserved_slot':
         return { day: 3, periods: [8, 9], label: 'คาบกิจกรรม', subjectCode: '30000-2002' };
       case 'no_conflict':
@@ -197,8 +214,21 @@ export const ConstraintsPage: React.FC<ConstraintsPageProps> = ({ category }) =>
         return `วัน: ${(p.days ?? []).map((d: number) => DAYS.find((x) => x.id === d)?.short).join(', ')} • ${p.periodsPerDay ?? 11} คาบ/วัน เริ่ม ${p.startTime ?? '08:30'}`;
       case 'lunch_break':
         return `พักอย่างน้อย ${p.minFreeCount ?? 1} คาบ ในคาบที่ ${(p.allowedPeriods ?? [4, 5]).join(' หรือ ')}`;
-      case 'teacher_load_range':
-        return `ช่วงคาบสอน ${p.minPeriods ?? 18} – ${p.maxPeriods ?? 50} คาบ/สัปดาห์`;
+      case 'teacher_max_load':
+        return `สอนไม่เกิน ${p.maxPeriods ?? 50} คาบ/สัปดาห์`;
+      case 'teacher_min_load':
+        return `สอนขั้นต่ำ ${p.minPeriods ?? 18} คาบ/สัปดาห์`;
+      case 'subject_split_policy': {
+        const subj = p.subjectId ? subjectMap.get(p.subjectId) : undefined;
+        const targetLabel = subj
+          ? `วิชา ${subj.code} ${subj.name}`
+          : p.targetHours
+          ? `วิชา ${p.targetHours} คาบ/สัปดาห์`
+          : 'ทุกวิชาที่มีหลายคาบ';
+        const modeLabel =
+          SPLIT_MODES.find((m) => m.value === p.mode)?.label ?? p.mode ?? 'สอนแยกวันได้';
+        return `${targetLabel} • ${modeLabel}${p.preferredPattern ? ` [${p.preferredPattern}]` : ''}`;
+      }
       case 'reserved_slot':
         return `${getDayName(Number(p.day ?? 3))} คาบ ${(p.periods ?? []).join(', ')} (${p.label ?? 'กิจกรรม'})`;
       case 'no_conflict':
@@ -594,11 +624,53 @@ export const ConstraintsPage: React.FC<ConstraintsPageProps> = ({ category }) =>
               </div>
             )}
 
-            {ruleType === 'teacher_load_range' && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
+            {ruleType === 'teacher_max_load' && (
+              <div className="space-y-3">
+                <div className="max-w-xs">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    คาบสอนขั้นต่ำ/สัปดาห์
+                    คาบสอนสูงสุดต่อสัปดาห์ (Hard Limit)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={55}
+                    value={params.maxPeriods ?? 50}
+                    onChange={(e) =>
+                      setParams({ ...params, maxPeriods: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(params.includeActivity ?? true)}
+                      onChange={(e) =>
+                        setParams({ ...params, includeActivity: e.target.checked })
+                      }
+                    />
+                    นับรวมคาบกิจกรรม
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(params.includeHomeRoom ?? true)}
+                      onChange={(e) =>
+                        setParams({ ...params, includeHomeRoom: e.target.checked })
+                      }
+                    />
+                    นับรวมคาบ Home Room
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {ruleType === 'teacher_min_load' && (
+              <div className="space-y-3">
+                <div className="max-w-xs">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    คาบสอนขั้นต่ำต่อสัปดาห์ (Soft Goal)
                   </label>
                   <input
                     type="number"
@@ -611,20 +683,105 @@ export const ConstraintsPage: React.FC<ConstraintsPageProps> = ({ category }) =>
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    คาบสอนสูงสุด/สัปดาห์
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(params.includeActivity ?? true)}
+                      onChange={(e) =>
+                        setParams({ ...params, includeActivity: e.target.checked })
+                      }
+                    />
+                    นับรวมคาบกิจกรรม
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={55}
-                    value={params.maxPeriods ?? 50}
-                    onChange={(e) =>
-                      setParams({ ...params, maxPeriods: Number(e.target.value) })
-                    }
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                  />
+                  <label className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(params.includeHomeRoom ?? true)}
+                      onChange={(e) =>
+                        setParams({ ...params, includeHomeRoom: e.target.checked })
+                      }
+                    />
+                    นับรวมคาบ Home Room
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {ruleType === 'subject_split_policy' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      ใช้กับรายวิชา (เว้นว่าง = ใช้ตามจำนวนคาบ)
+                    </label>
+                    <select
+                      value={params.subjectId ?? ''}
+                      onChange={(e) =>
+                        setParams({ ...params, subjectId: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    >
+                      <option value="">-- ใช้ตามจำนวนคาบต่อสัปดาห์ --</option>
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code} - {s.name} ({s.hoursPerWeek} ชม.)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      จำนวนคาบ/สัปดาห์เป้าหมาย (กรณีไม่ได้เจาะจงวิชา)
+                    </label>
+                    <select
+                      value={params.targetHours ?? 5}
+                      onChange={(e) =>
+                        setParams({ ...params, targetHours: Number(e.target.value) })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    >
+                      <option value={0}>ทุกวิชาที่มีตั้งแต่ 2 คาบขึ้นไป</option>
+                      <option value={3}>วิชา 3 คาบ/สัปดาห์</option>
+                      <option value={4}>วิชา 4 คาบ/สัปดาห์</option>
+                      <option value={5}>วิชา 5 คาบ/สัปดาห์</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      รูปแบบการจัดคาบ *
+                    </label>
+                    <select
+                      value={params.mode ?? 'allow_split_days'}
+                      onChange={(e) =>
+                        setParams({ ...params, mode: e.target.value })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    >
+                      {SPLIT_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      รูปแบบแบ่งบล็อกที่แนะนำ (คั่นด้วย , เช่น 3,2 หรือ 5)
+                    </label>
+                    <input
+                      type="text"
+                      value={params.preferredPattern ?? ''}
+                      onChange={(e) =>
+                        setParams({ ...params, preferredPattern: e.target.value })
+                      }
+                      placeholder="เช่น 3,2 หรือ 4 หรือ 2,2"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono"
+                    />
+                  </div>
                 </div>
               </div>
             )}

@@ -29,11 +29,14 @@ export const DashboardPage: React.FC = () => {
     runSeedData,
   } = useAppData();
 
-  const loadRule = hardConstraints.find(
-    (c) => c.isActive && c.ruleType === 'teacher_load_range'
+  const maxLoadRule = hardConstraints.find(
+    (c) => c.isActive && c.ruleType === 'teacher_max_load'
   );
-  const globalMin = Number(loadRule?.params?.minPeriods ?? 18);
-  const globalMax = Number(loadRule?.params?.maxPeriods ?? 50);
+  const minLoadRule = softConstraints.find(
+    (c) => c.isActive && c.ruleType === 'teacher_min_load'
+  );
+  const globalMin = Number(minLoadRule?.params?.minPeriods ?? 18);
+  const globalMax = Number(maxLoadRule?.params?.maxPeriods ?? 50);
 
   const teacherStats = teachers.map((t) => {
     const assignedHours = activeAssignments

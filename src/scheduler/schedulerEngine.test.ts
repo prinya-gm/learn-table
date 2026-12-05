@@ -82,4 +82,26 @@ describe('Auto-Scheduler Engine', () => {
     );
     expect(err).not.toBeNull();
   });
+
+  it('enforces teacher_max_load as a Hard Constraint and evaluates teacher_min_load + subject_split_policy as Soft Constraints', () => {
+    const tightConstraints = SEED_CONSTRAINTS.map((c) =>
+      c.ruleType === 'teacher_max_load'
+        ? { ...c, params: { ...c.params, maxPeriods: 6 } }
+        : c
+    );
+    const result = runAutoScheduler({
+      teachers: SEED_TEACHERS,
+      subjects: SEED_SUBJECTS,
+      studentGroups: SEED_GROUPS,
+      rooms: SEED_ROOMS,
+      assignments: SEED_ASSIGNMENTS.filter((a) => a.teacherId === 't_901002'),
+      constraints: tightConstraints,
+    });
+
+    // Hard Constraint violation triggered because Mr. Parinya has > 6 periods assigned
+    expect(result.report.hardViolations.some((v) => v.constraintId === 'hc_teacher_max_load')).toBe(true);
+    // Soft Constraint results include teacher_min_load and subject_split_policy
+    expect(result.report.softResults.some((s) => s.constraintId === 'sc_teacher_min_load')).toBe(true);
+    expect(result.report.softResults.some((s) => s.constraintId === 'sc_split_policy_multi')).toBe(true);
+  });
 });

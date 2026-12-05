@@ -67,7 +67,11 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
 
   const lunchRules = activeHard.filter((c) => c.ruleType === 'lunch_break');
   const reservedRules = activeHard.filter((c) => c.ruleType === 'reserved_slot');
-  const loadRule = activeHard.find((c) => c.ruleType === 'teacher_load_range');
+  const maxLoadRule = activeHard.find((c) => c.ruleType === 'teacher_max_load');
+  const minLoadRule = activeSoft.find((c) => c.ruleType === 'teacher_min_load');
+  const splitPolicyRules = activeSoft.filter(
+    (c) => c.ruleType === 'subject_split_policy'
+  );
   const noConflictRule = activeHard.find((c) => c.ruleType === 'no_conflict');
   const checkTeacher = noConflictRule ? Boolean(noConflictRule.params?.checkTeacher ?? true) : true;
   const checkGroup = noConflictRule ? Boolean(noConflictRule.params?.checkGroup ?? true) : true;
@@ -310,16 +314,65 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
     return penalty;
   };
 
-  // 4. Build blocks from assignments (excluding already locked assignments)
-  const blocks: PlacementBlock[] = [];
+  // Helper: count current scheduled periods for a teacher (for Hard Constraint: teacher_max_load)
+  const getTeacherCurrentLoad = (teacherId: string): number => {
+    const includeAct = Boolean(maxLoadRule?.params?.includeActivity ?? true);
+    const includeHr = Boolean(maxLoadRule?.params?.includeHomeRoom ?? true);
+    let count = 0;
+    for (const s of placedSlots) {
+      if (s.type === 'class' && s.teacherId === teacherId) count++;
+      else if (s.type === 'activity' && includeAct) count++;
+      else if (s.type === 'homeroom' && includeHr && s.teacherId === teacherId) count++;
+    }
+    return count;
+  };
+
+  // Helper: find matching subject_split_policy Soft Constraint for an assignment
+  const getMatchingSplitPolicy = (
+    subjectId: string,
+    hours: number
+  ): ConstraintRule | undefined => {
+    for (const rule of splitPolicyRules) {
+      const p = rule.params ?? {};
+      if (p.subjectId && p.subjectId === subjectId) return rule;
+    }
+    for (const rule of splitPolicyRules) {
+      const p = rule.params ?? {};
+      if (!p.subjectId && Number(p.targetHours) === hours) return rule;
+    }
+    for (const rule of splitPolicyRules) {
+      const p = rule.params ?? {};
+      if (!p.subjectId && Number(p.targetHours) === 0 && hours >= 2) return rule;
+    }
+    return undefined;
+  };
+
+  // 4. Build blocks from assignments (applying Soft Constraint: subject_split_policy)
+  const blocks: (PlacementBlock & { splitPolicy?: ConstraintRule; splitMode?: string })[] = [];
   for (const a of assignments) {
     if (lockedAssignmentIds.has(a.id)) continue;
     const subj = subjectMap.get(a.subjectId);
     if (!subj) continue;
-    const pattern =
-      a.blockPattern && a.blockPattern.length > 0
-        ? a.blockPattern
-        : defaultBlockPattern(a.hoursPerWeek || subj.hoursPerWeek);
+    const hrs = a.hoursPerWeek || subj.hoursPerWeek;
+    const splitPolicy = getMatchingSplitPolicy(subj.id, hrs);
+    const splitMode = splitPolicy?.params?.mode as string | undefined;
+
+    let pattern: number[];
+    if (splitMode === 'contiguous') {
+      pattern = [hrs];
+    } else if (splitPolicy?.params?.preferredPattern) {
+      const parsed = String(splitPolicy.params.preferredPattern)
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => !Number.isNaN(n) && n > 0);
+      const sum = parsed.reduce((acc, n) => acc + n, 0);
+      pattern = sum === hrs ? parsed : (a.blockPattern?.length ? a.blockPattern : defaultBlockPattern(hrs));
+    } else {
+      pattern =
+        a.blockPattern && a.blockPattern.length > 0
+          ? a.blockPattern
+          : defaultBlockPattern(hrs);
+    }
 
     pattern.forEach((len, idx) => {
       if (len > 0) {
@@ -329,6 +382,8 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
           subject: subj,
           length: len,
           blockIndex: idx,
+          splitPolicy,
+          splitMode,
         });
       }
     });
@@ -357,12 +412,15 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
   // Track which days each assignment already has a block placed (to spread across days)
   const assignmentDaysUsed = new Map<string, Set<number>>();
   const hardViolations: ConstraintViolation[] = [];
+  const relaxedSplitPolicies = new Set<string>();
   let placedBlocksCount = 0;
 
-  for (const block of blocks) {
-    const { assignment, subject, length } = block;
-
-    // Candidate rooms: preferred room first, then matching room type, then any non-activity room
+  const findBestPlacement = (
+    assignment: TeachingAssignment,
+    subject: Subject,
+    length: number,
+    splitMode?: string
+  ) => {
     const candidateRoomIds: string[] = [];
     if (assignment.preferredRoomId && roomMap.has(assignment.preferredRoomId)) {
       candidateRoomIds.push(assignment.preferredRoomId);
@@ -389,16 +447,15 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
     const usedDays = assignmentDaysUsed.get(assignment.id) ?? new Set<number>();
 
     for (const day of allowedDays) {
-      const sameDayPenalty = usedDays.has(day) ? 45 : 0;
+      const sameDayPenalty =
+        splitMode === 'allow_split_same_day' ? 0 : usedDays.has(day) ? 45 : 0;
 
-      // Count how busy teacher is on this day for balanced distribution
       let teacherDayLoad = 0;
       for (let p = 1; p <= periodsPerDay; p++) {
         if (isBusy(teacherBusy, day, p, assignment.teacherId)) teacherDayLoad++;
       }
 
       for (let startP = 1; startP <= periodsPerDay - length + 1; startP++) {
-        // Quick check teacher + group + lunch before checking rooms
         if (
           !canPlaceBlock(
             day,
@@ -412,7 +469,6 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
           continue;
         }
 
-        // Find best available room
         for (let rIdx = 0; rIdx < candidateRoomIds.length; rIdx++) {
           const roomId = candidateRoomIds[rIdx];
           if (
@@ -448,11 +504,36 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
               score: totalScore,
             };
           }
-          // Found preferred room for this (day, startP), no need to try worse rooms
           break;
         }
       }
     }
+    return bestCandidate;
+  };
+
+  for (const block of blocks) {
+    const { assignment, subject, length, splitPolicy, splitMode } = block;
+
+    // Enforce Hard Constraint: teacher_max_load (<= 50 periods/week)
+    if (maxLoadRule) {
+      const teacherObj = teacherMap.get(assignment.teacherId);
+      const maxLimit = Number(
+        maxLoadRule.params?.maxPeriods ?? teacherObj?.maxPeriods ?? 50
+      );
+      const currentLoad = getTeacherCurrentLoad(assignment.teacherId);
+      if (currentLoad + length > maxLimit) {
+        hardViolations.push({
+          constraintId: maxLoadRule.id,
+          constraintName: maxLoadRule.name,
+          category: 'hard',
+          priority: maxLoadRule.priority,
+          message: `ไม่สามารถลงวิชา ${subject.code} (${length} คาบ) ให้ ${teacherObj?.fullName ?? assignment.teacherId} ได้ เนื่องจากจะเกินเพดานสูงสุด ${maxLimit} คาบ/สัปดาห์ (ปัจจุบัน ${currentLoad} คาบ)`,
+        });
+        continue;
+      }
+    }
+
+    const bestCandidate = findBestPlacement(assignment, subject, length, splitMode);
 
     if (bestCandidate) {
       const { day, startPeriod, roomId } = bestCandidate;
@@ -480,9 +561,60 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
         for (const gid of assignment.groupIds) markBusy(groupBusy, day, p, gid);
         if (roomId && !unlimited) markBusy(roomBusy, day, p, roomId);
       }
+      const usedDays = assignmentDaysUsed.get(assignment.id) ?? new Set<number>();
       usedDays.add(day);
       assignmentDaysUsed.set(assignment.id, usedDays);
       placedBlocksCount++;
+    } else if (length > 2) {
+      // Soft fallback: relax contiguous block into smaller sub-blocks (e.g., 5 -> [3, 2], 4 -> [2, 2], 3 -> [2, 1])
+      const fallbackParts = length === 5 ? [3, 2] : length === 4 ? [2, 2] : [2, 1];
+      let allSubPlaced = true;
+      for (let subIdx = 0; subIdx < fallbackParts.length; subIdx++) {
+        const subLen = fallbackParts[subIdx];
+        const subCand = findBestPlacement(assignment, subject, subLen, 'allow_split_days');
+        if (!subCand) {
+          allSubPlaced = false;
+          break;
+        }
+        const roomObj = subCand.roomId ? roomMap.get(subCand.roomId) : undefined;
+        const unlimited = isUnlimitedRoom(roomObj);
+        for (let offset = 0; offset < subLen; offset++) {
+          const p = subCand.startPeriod + offset;
+          placedSlots.push({
+            id: `cls_${block.blockId}_s${subIdx}_${subCand.day}_${p}`,
+            day: subCand.day,
+            period: p,
+            type: 'class',
+            assignmentId: assignment.id,
+            subjectId: subject.id,
+            subjectCode: subject.code,
+            subjectName: subject.name,
+            teacherId: assignment.teacherId,
+            groupIds: assignment.groupIds,
+            roomId: subCand.roomId || undefined,
+            roomLabel: roomObj?.code ?? '',
+            isLocked: false,
+          });
+          markBusy(teacherBusy, subCand.day, p, assignment.teacherId);
+          for (const gid of assignment.groupIds) markBusy(groupBusy, subCand.day, p, gid);
+          if (subCand.roomId && !unlimited) markBusy(roomBusy, subCand.day, p, subCand.roomId);
+        }
+        const usedDays = assignmentDaysUsed.get(assignment.id) ?? new Set<number>();
+        usedDays.add(subCand.day);
+        assignmentDaysUsed.set(assignment.id, usedDays);
+      }
+      if (allSubPlaced) {
+        placedBlocksCount++;
+        if (splitPolicy) relaxedSplitPolicies.add(splitPolicy.id);
+      } else {
+        hardViolations.push({
+          constraintId: noConflictRule?.id ?? 'hc_no_conflict',
+          constraintName: noConflictRule?.name ?? 'การจัดลงตาราง',
+          category: 'hard',
+          priority: noConflictRule?.priority ?? 1,
+          message: `ไม่สามารถหาช่องว่างสำหรับวิชา ${subject.code} ${subject.name} (${length} คาบ) ของ ${teacherMap.get(assignment.teacherId)?.fullName ?? assignment.teacherId}`,
+        });
+      }
     } else {
       hardViolations.push({
         constraintId: noConflictRule?.id ?? 'hc_no_conflict',
@@ -494,7 +626,22 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
     }
   }
 
-  // 5. Evaluate teacher_unavailable Soft Constraints results
+  // 5. Evaluate subject_split_policy Soft Constraints
+  for (const spRule of splitPolicyRules) {
+    const relaxed = relaxedSplitPolicies.has(spRule.id);
+    softResults.push({
+      constraintId: spRule.id,
+      constraintName: spRule.name,
+      priority: spRule.priority,
+      weight: spRule.weight,
+      satisfied: !relaxed,
+      detail: !relaxed
+        ? 'จัดแบ่งคาบตามรูปแบบที่กำหนดได้ครบถ้วน'
+        : 'มีบางรายวิชาที่ต้องผ่อนปรนการแบ่งคาบเพื่อให้ลงตารางได้ครบ',
+    });
+  }
+
+  // 6. Evaluate teacher_unavailable Soft Constraints results
   for (const uRule of unavailRules) {
     const tId = String(uRule.params?.teacherId ?? '');
     const slots: SlotCoord[] = uRule.params?.slots ?? [];
@@ -517,13 +664,13 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
     });
   }
 
-  // 6. Evaluate teacher_load_range Hard Constraint (18-50 periods/week)
+  // 7. Evaluate teacher_min_load Soft Constraint (>= 18 periods/week) & teacher_max_load warnings
   const teacherLoadWarnings: string[] = [];
-  if (loadRule) {
-    const globalMin = Number(loadRule.params?.minPeriods ?? 18);
-    const globalMax = Number(loadRule.params?.maxPeriods ?? 50);
-    const includeAct = Boolean(loadRule.params?.includeActivity ?? true);
-    const includeHr = Boolean(loadRule.params?.includeHomeRoom ?? true);
+  if (minLoadRule) {
+    const globalMin = Number(minLoadRule.params?.minPeriods ?? 18);
+    const includeAct = Boolean(minLoadRule.params?.includeActivity ?? true);
+    const includeHr = Boolean(minLoadRule.params?.includeHomeRoom ?? true);
+    const underLoaded: string[] = [];
 
     for (const t of teachers) {
       const classCount = placedSlots.filter(
@@ -538,15 +685,24 @@ export function runAutoScheduler(input: SchedulerInput): SchedulerOutput {
           ).length
         : 0;
       const total = classCount + actCount + hrCount;
-      const min = t.minPeriods || globalMin;
-      const max = t.maxPeriods || globalMax;
-
-      if (total < min || total > max) {
-        teacherLoadWarnings.push(
-          `${t.fullName}: รวม ${total} คาบ/สัปดาห์ (เกณฑ์ ${min}–${max} คาบ)`
-        );
+      if (total < globalMin) {
+        const msg = `${t.fullName}: รวม ${total} คาบ/สัปดาห์ (ต่ำกว่าเกณฑ์ขั้นต่ำ ${globalMin} คาบ)`;
+        underLoaded.push(t.fullName);
+        teacherLoadWarnings.push(msg);
       }
     }
+
+    softResults.push({
+      constraintId: minLoadRule.id,
+      constraintName: minLoadRule.name,
+      priority: minLoadRule.priority,
+      weight: minLoadRule.weight,
+      satisfied: underLoaded.length === 0,
+      detail:
+        underLoaded.length === 0
+          ? `ครูทุกคนมีคาบสอนครบตั้งแต่ ${globalMin} คาบ/สัปดาห์ขึ้นไป`
+          : `มีครู ${underLoaded.length} คนที่คาบสอนต่ำกว่า ${globalMin} คาบ (${underLoaded.join(', ')})`,
+    });
   }
 
   // Compute Soft Constraint score percentage
